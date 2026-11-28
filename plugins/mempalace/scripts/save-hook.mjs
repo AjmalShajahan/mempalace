@@ -49,9 +49,11 @@ function runBackgroundWorker(args) {
       } catch {
         // Fall back to ignore stdio if log cannot be opened
       }
+      const fullTranscript = path.join(transcriptDir, 'transcript_full.jsonl');
+      const mineTarget = fs.existsSync(fullTranscript) ? fullTranscript : transcriptDir;
       spawnSync(
         pythonBin,
-        ['-m', 'mempalace', 'mine', transcriptDir, '--mode', 'convos', '--wing', wing],
+        ['-m', 'mempalace', 'mine', mineTarget, '--mode', 'convos', '--wing', wing],
         {
           stdio: ['ignore', logFd ?? 'ignore', logFd ?? 'ignore'],
           timeout: 300_000,
