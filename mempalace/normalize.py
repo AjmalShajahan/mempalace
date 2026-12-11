@@ -11,6 +11,7 @@ Supported:
     - OpenAI Codex CLI JSONL
     - Gemini CLI JSONL (~/.gemini/tmp/<project_hash>/chats/session-*.jsonl)
     - Pi agent JSONL
+    - Antigravity / T3 Code transcript_full.jsonl
     - Gemini CLI / Google AI Studio JSON sessions (contents / messages / flat list)
     - Continue.dev session JSON (~/.continue/sessions/*.json)
     - Slack JSON export
@@ -386,6 +387,10 @@ def _try_normalize_json_split(content: str) -> Optional[list]:
     if normalized:
         return [normalized]
 
+    normalized = _attempt(_try_antigravity_jsonl, content)
+    if normalized:
+        return [normalized]
+
     try:
         data = json.loads(content)
     except json.JSONDecodeError:
@@ -745,6 +750,73 @@ def _try_pi_jsonl(content: str) -> Optional[str]:
             messages.append((role, text, entry.get("timestamp")))
 
     if len(messages) >= 2 and has_session_header:
+        return _messages_to_transcript(messages)
+    return None
+
+
+_AG_USER_REQ_INNER_RE = re.compile(r"<user_request>\s*([\s\S]*?)\s*</user_request>")
+_AG_USER_REQ_OUTER_RE = re.compile(r"<USER_REQUEST>\s*([\s\S]*?)\s*</USER_REQUEST>")
+_AG_WRAPPER_TAGS_RE = re.compile(
+    r"<(?:t3_code_instructions|runtime_info|ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>[\s\S]*?</(?:t3_code_instructions|runtime_info|ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>\s*"
+)
+
+
+def _extract_antigravity_user_text(raw: str) -> str:
+    """Unwrap T3 Code / Antigravity XML envelopes to recover the user's text."""
+    m = _AG_USER_REQ_INNER_RE.search(raw)
+    if m:
+        text = m.group(1)
+    else:
+        outer = _AG_USER_REQ_OUTER_RE.search(raw)
+        text = outer.group(1) if outer else raw
+        text = _AG_WRAPPER_TAGS_RE.sub("", text)
+    return strip_noise(text).strip()
+
+
+def _try_antigravity_jsonl(content: str) -> Optional[str]:
+    """Antigravity / T3 Code transcript_full.jsonl sessions.
+
+    Each line is a JSON step record with ``step_index``, ``source``, and
+    ``type`` (``USER_INPUT``, ``PLANNER_RESPONSE``, ``SYSTEM_MESSAGE``,
+    ``GENERIC``). System injections and raw tool-output ``GENERIC`` steps are
+    skipped; only user inputs and visible planner responses are kept.
+    """
+    lines = [line.strip() for line in content.strip().split("\n") if line.strip()]
+    messages = []
+    has_antigravity_marker = False
+
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+
+        step_type = entry.get("type", "")
+        source = entry.get("source", "")
+        if isinstance(entry.get("step_index"), int) and step_type in (
+            "USER_INPUT",
+            "PLANNER_RESPONSE",
+            "SYSTEM_MESSAGE",
+            "GENERIC",
+        ):
+            has_antigravity_marker = True
+
+        if step_type == "USER_INPUT" and source == "USER_EXPLICIT":
+            raw_text = entry.get("content", "")
+            if isinstance(raw_text, str):
+                text = _extract_antigravity_user_text(raw_text)
+                if text:
+                    messages.append(("user", text))
+        elif step_type == "PLANNER_RESPONSE" and source == "MODEL":
+            raw_text = entry.get("content", "")
+            if isinstance(raw_text, str) and raw_text.strip():
+                text = strip_noise(raw_text).strip()
+                if text:
+                    messages.append(("assistant", text))
+
+    if len(messages) >= 2 and has_antigravity_marker:
         return _messages_to_transcript(messages)
     return None
 

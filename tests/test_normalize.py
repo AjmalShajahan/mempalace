@@ -10,6 +10,7 @@ from mempalace.normalize import (
     _format_tool_result,
     _format_tool_use,
     _messages_to_transcript,
+    _try_antigravity_jsonl,
     _try_chatgpt_export_json_split,
     _try_chatgpt_json,
     _try_claude_ai_json,
@@ -2495,3 +2496,103 @@ def test_slack_null_user_is_filed_as_unknown():
     assert result is not None
     assert "[unknown] from a deleted account" in result
     assert "[U2] reply" in result
+
+
+def test_antigravity_jsonl_unwraps_t3_code_and_skips_noise(tmp_path):
+    """Antigravity / T3 Code transcript_full.jsonl unwraps XML envelopes and
+    drops SYSTEM_MESSAGE, GENERIC, and thinking-only PLANNER_RESPONSE steps."""
+    lines = [
+        json.dumps(
+            {
+                "step_index": 0,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "content": (
+                    "<USER_REQUEST>\n<t3_code_instructions>\nLong instructions\n"
+                    "</t3_code_instructions>\n\n<user_request>\ncheck mempalace\n"
+                    "</user_request><runtime_info>info</runtime_info>\n"
+                    "</USER_REQUEST>\n<ADDITIONAL_METADATA>\ntime\n</ADDITIONAL_METADATA>"
+                ),
+            }
+        ),
+        json.dumps(
+            {
+                "step_index": 1,
+                "source": "SYSTEM_SDK",
+                "type": "SYSTEM_MESSAGE",
+                "content": "<SYSTEM_MESSAGE>hook noise</SYSTEM_MESSAGE>",
+            }
+        ),
+        json.dumps(
+            {
+                "step_index": 2,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "thinking": "internal reasoning",
+                "tool_calls": [{"name": "run_command"}],
+            }
+        ),
+        json.dumps(
+            {
+                "step_index": 3,
+                "source": "MODEL",
+                "type": "GENERIC",
+                "content": "Command exited with code 0.",
+            }
+        ),
+        json.dumps(
+            {
+                "step_index": 4,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "content": "Found 15 whitespace-only drawers.",
+            }
+        ),
+        json.dumps(
+            {
+                "step_index": 5,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "content": (
+                    "<USER_REQUEST>\nyes\n</USER_REQUEST>\n"
+                    "<ADDITIONAL_METADATA>\ntime\n</ADDITIONAL_METADATA>"
+                ),
+            }
+        ),
+        json.dumps(
+            {
+                "step_index": 6,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "content": "Deleted all 15 drawers.",
+            }
+        ),
+    ]
+    f = tmp_path / "transcript_full.jsonl"
+    f.write_text("\n".join(lines) + "\n")
+
+    result = normalize(str(f))
+    assert "> check mempalace" in result
+    assert "Found 15 whitespace-only drawers." in result
+    assert "> yes" in result
+    assert "Deleted all 15 drawers." in result
+    assert "t3_code_instructions" not in result
+    assert "SYSTEM_MESSAGE" not in result
+    assert "internal reasoning" not in result
+    assert "Command exited with code 0." not in result
+    assert '"step_index"' not in result
+
+
+def test_antigravity_jsonl_requires_marker_and_two_messages():
+    single = json.dumps(
+        {
+            "step_index": 0,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "content": "hello",
+        }
+    )
+    assert _try_antigravity_jsonl(single) is None
+    no_marker = json.dumps({"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "hi"})
+    assert _try_antigravity_jsonl(no_marker) is None
