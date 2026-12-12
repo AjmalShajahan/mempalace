@@ -215,3 +215,19 @@ def test_scan_claude_projects_dedup_by_name(tmp_path):
     assert len(result) == 1
     assert result[0].name == "proj"
     assert result[0].user_commits == 2
+
+
+def test_scan_convos_skips_session_telemetry_filenames(tmp_path):
+    """Grok/Copilot telemetry sidecars are skipped during directory scans."""
+    from mempalace.convo_miner import scan_convos
+
+    session_dir = tmp_path / "session-1"
+    session_dir.mkdir()
+    (session_dir / "chat_history.jsonl").write_text("{}\n")
+    (session_dir / "events.jsonl").write_text("{}\n")
+    (session_dir / "updates.jsonl").write_text("{}\n")
+    (session_dir / "rewind_points.jsonl").write_text("{}\n")
+    (session_dir / "tool_definitions.json").write_text("{}\n")
+
+    found = [p.name for p in scan_convos(str(tmp_path))]
+    assert found == ["chat_history.jsonl"]

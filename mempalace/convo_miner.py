@@ -180,6 +180,15 @@ CONVO_EXTENSIONS = {
 # only — project mining semantics are unchanged.
 CONVO_SKIP_DIRS = SKIP_DIRS | {"tool-results"}
 
+# Local session telemetry / metadata files written by Grok (~/.grok/sessions/)
+# and Copilot CLI (~/.copilot/session-state/) alongside real transcripts.
+CONVO_SKIP_FILENAMES = {
+    "events.jsonl",
+    "updates.jsonl",
+    "rewind_points.jsonl",
+    "tool_definitions.json",
+}
+
 MIN_CHUNK_SIZE = 30
 CHUNK_SIZE = 800  # chars per drawer — align with miner.py
 _LINE_GROUP_SIZE = 25  # lines per fallback group when no paragraph breaks
@@ -700,6 +709,8 @@ def scan_convos(convo_dir: str, include_subagents: bool = False) -> list:
                 and filename.endswith(".json")
                 and os.path.basename(root) == "workflows"
             ):
+                continue
+            if not single_file and filename in CONVO_SKIP_FILENAMES:
                 continue
             filepath = Path(root) / filename
             if filepath.suffix.lower() in CONVO_EXTENSIONS:
