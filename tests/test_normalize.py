@@ -19,6 +19,7 @@ from mempalace.normalize import (
     _try_continue_json,
     _try_gemini_json,
     _try_gemini_jsonl,
+    _try_grok_jsonl,
     _try_normalize_json,
     _try_normalize_json_split,
     _try_pi_jsonl,
@@ -2596,3 +2597,74 @@ def test_antigravity_jsonl_requires_marker_and_two_messages():
     assert _try_antigravity_jsonl(single) is None
     no_marker = json.dumps({"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "hi"})
     assert _try_antigravity_jsonl(no_marker) is None
+
+
+def test_grok_jsonl_skips_encrypted_reasoning_and_tool_images(tmp_path):
+    """Grok chat_history.jsonl keeps user/assistant text and drops system,
+    reasoning.encrypted_content, and tool_result.images base64 blobs."""
+    lines = [
+        json.dumps({"type": "system", "content": "You are Grok 4.7 released by xAI."}),
+        json.dumps(
+            {
+                "type": "user",
+                "content": [
+                    {"type": "text", "text": "Analyze this screenshot"},
+                    {"type": "image_url", "url": "data:image/png;base64,iVBORw0KGgo="},
+                ],
+            }
+        ),
+        json.dumps(
+            {
+                "type": "reasoning",
+                "id": "rs_1",
+                "summary": [{"type": "summary_text", "text": "internal thought"}],
+                "encrypted_content": "KegdGZMENyekgl1U2szyBmcgD" * 10,
+            }
+        ),
+        json.dumps(
+            {
+                "type": "assistant",
+                "content": "I will inspect the file first.",
+                "tool_calls": [{"id": "call-1", "name": "list_dir", "arguments": "{}"}],
+            }
+        ),
+        json.dumps(
+            {
+                "type": "tool_result",
+                "tool_call_id": "call-1",
+                "content": "ok",
+                "images": [{"url": "data:image/jpeg;base64,/9j/4AAQSkZJRg==" * 10}],
+            }
+        ),
+        json.dumps({"type": "assistant", "content": "Found the bug in main.py."}),
+    ]
+    f = tmp_path / "chat_history.jsonl"
+    f.write_text("\n".join(lines) + "\n")
+
+    result = normalize(str(f))
+    assert "> Analyze this screenshot" in result
+    assert "I will inspect the file first." in result
+    assert "Found the bug in main.py." in result
+    assert "You are Grok" not in result
+    assert "encrypted_content" not in result
+    assert "KegdGZMENyekgl1U2szyBmcgD" not in result
+    assert "data:image/jpeg;base64" not in result
+    assert "data:image/png;base64" not in result
+    assert "internal thought" not in result
+
+
+def test_grok_jsonl_requires_marker_and_two_messages():
+    no_marker = "\n".join(
+        [
+            json.dumps({"type": "user", "content": "hello"}),
+            json.dumps({"type": "assistant", "content": "hi"}),
+        ]
+    )
+    assert _try_grok_jsonl(no_marker) is None
+    single = "\n".join(
+        [
+            json.dumps({"type": "system", "content": "You are Grok 4.7."}),
+            json.dumps({"type": "user", "content": "only one"}),
+        ]
+    )
+    assert _try_grok_jsonl(single) is None

@@ -391,6 +391,10 @@ def _try_normalize_json_split(content: str) -> Optional[list]:
     if normalized:
         return [normalized]
 
+    normalized = _attempt(_try_grok_jsonl, content)
+    if normalized:
+        return [normalized]
+
     try:
         data = json.loads(content)
     except json.JSONDecodeError:
@@ -817,6 +821,69 @@ def _try_antigravity_jsonl(content: str) -> Optional[str]:
                     messages.append(("assistant", text))
 
     if len(messages) >= 2 and has_antigravity_marker:
+        return _messages_to_transcript(messages)
+    return None
+
+
+def _try_grok_jsonl(content: str) -> Optional[str]:
+    """Grok CLI chat_history.jsonl sessions.
+
+    Each line is a JSON record with ``type`` in ``system``, ``user``,
+    ``reasoning``, ``assistant``, or ``tool_result``. System prompts,
+    ``reasoning`` blocks (which carry base64 ``encrypted_content``), and
+    ``tool_result`` blocks (which may carry base64 ``images[].url`` data URIs)
+    are skipped; only user and assistant text turns are kept.
+    """
+    lines = [line.strip() for line in content.strip().split("\n") if line.strip()]
+    messages = []
+    has_grok_marker = False
+
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+
+        entry_type = entry.get("type", "")
+        if entry_type == "reasoning" and "encrypted_content" in entry:
+            has_grok_marker = True
+            continue
+        if entry_type == "tool_result" and ("tool_call_id" in entry or "images" in entry):
+            has_grok_marker = True
+            continue
+        if entry_type == "system":
+            sys_content = entry.get("content", "")
+            if isinstance(sys_content, str) and sys_content.startswith("You are Grok"):
+                has_grok_marker = True
+            continue
+
+        if entry_type == "user":
+            raw_content = entry.get("content")
+            if isinstance(raw_content, str):
+                text = raw_content
+            elif isinstance(raw_content, list):
+                parts = []
+                for block in raw_content:
+                    if isinstance(block, dict) and block.get("type") == "text":
+                        part = block.get("text", "")
+                        if isinstance(part, str) and part.strip():
+                            parts.append(part)
+                text = "\n".join(parts)
+            else:
+                text = ""
+            text = strip_noise(text).strip()
+            if text:
+                messages.append(("user", text))
+        elif entry_type == "assistant":
+            raw_content = entry.get("content")
+            if isinstance(raw_content, str) and raw_content.strip():
+                text = strip_noise(raw_content).strip()
+                if text:
+                    messages.append(("assistant", text))
+
+    if len(messages) >= 2 and has_grok_marker:
         return _messages_to_transcript(messages)
     return None
 
